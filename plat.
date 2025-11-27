@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>3D Platformer — Single File</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  html,body { height:100%; margin:0; background:#111; font-family:Inter, Arial, Helvetica, sans-serif; }
+  canvas { display:block; }
+  .ui {
+    position:fixed; left:12px; top:12px; color:#fff; z-index:10;
+    background:rgba(0,0,0,0.35); padding:8px 12px; border-radius:8px;
+  }
+  .ui .title { font-weight:700; margin-bottom:6px; }
+  .ui small { color:#ddd; display:block; margin-top:6px; font-size:12px; }
+  .center-ui {
+    position:fixed; left:50%; top:10px; transform:translateX(-50%); z-index:10;
+    color:#fff; background:rgba(0,0,0,0.35); padding:6px 10px; border-radius:8px;
+  }
+  .hud-right {
+    position:fixed; right:12px; top:12px; z-index:10; color:#fff;
+    background:rgba(0,0,0,0.35); padding:8px 12px; border-radius:8px;
+  }
+  .buttons {
+    position:fixed; left:50%; bottom:18px; transform:translateX(-50%); z-index:10; display:flex; gap:10px;
+  }
+  .touch-btn {
+    background:rgba(255,255,255,0.08); color:#fff; padding:12px 16px; border-radius:10px; font-weight:600;
+    user-select:none; touch-action:manipulation;
+  }
+  .overlay {
+    position:fixed; inset:0; display:flex; align-items:center; justify-content:center; z-index:20;
+    pointer-events:none;
+  }
+  .menu {
+    pointer-events:auto; min-width:320px; max-width:90vw;
+    background:linear-gradient(180deg,#0b1220,#071018); padding:18px; border-radius:12px; color:#fff;
+    box-shadow:0 8px 40px rgba(0,0,0,0.7);
+  }
+  .menu h1 { margin:0 0 8px 0; font-size:20px; }
+  .menu p { margin:0 0 12px 0; color:#bcd; font-size:13px; }
+  .menu button { padding:8px 12px; border-radius:8px; border:0; background:#2ecc71; color:#022; font-weight:700; cursor:pointer; }
+  .small { font-size:12px; opacity:0.9; }
+</style>
+</head>
+<body>
+<div class="overlay" id="menuOverlay">
+  <div class="menu" id="menu">
+    <h1>3D Platformer — Single File Demo</h1>
+    <p>Long procedural level, moving platforms, rotating obstacles, collectibles, checkpoints, HUD, and touch support — all in one file.</p>
+    <div style="display:flex; gap:8px;">
+      <button id="startBtn">Start Game</button>
+      <button id="howBtn" style="background:#3498db;">How to play</button>
+    </div>
+    <p class="small" style="margin-top:8px;">Use WASD / Arrow keys to move, Space to jump. On touch devices use the buttons at bottom.</p>
+  </div>
+</div>
+
+<div class="ui" id="leftUI">
+  <div class="title">Level</div>
+  <div id="levelLabel">Stage 1</div>
+  <small id="message">Collect coins, avoid obstacles, reach the end.</small>
+</div>
+
+<div class="center-ui" id="centerUI">Ready</div>
+
+<div class="hud-right">
+  <div><strong>Score</strong>: <span id="score">0</span></div>
+  <div><strong>Lives</strong>: <span id="lives">3</span></div>
+  <div><strong>Checkpoint</strong>: <span id="checkpoint">Start</span></div>
+</div>
+
+<div class="buttons" id="touchControls" style="display:none;">
+  <div class="touch-btn" id="leftBtn">◀</div>
+  <div class="touch-btn" id="jumpBtn">▲ Jump</div>
+  <div class="touch-btn" id="rightBtn">▶</div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.min.js"></script>
+<script>
+/*
+ Single-file 3D Platformer:
+ - Procedural long level (segments)
+ - Static / moving / disappearing platforms
+ - Rotating obstacles (bars)
+ - Collectible coins
+ - Checkpoints & finish gate
+ - Simple physics (raycast ground detection)
+ - Camera follow with smoothing
+ - HUD + touch controls + tiny sound effects via WebAudio
+*/
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0x0b1220, 20, 200);
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const camera = new THREE.PerspectiveCamera(65, window.innerWidth/window.innerHeight, 0.1, 1000);
+camera.position.set(0, 6, 12);
+
+// lights
+const amb = new THREE.AmbientLight(0xffffff, 0.22);
+scene.add(amb);
+const sun = new THREE.DirectionalLight(0xfff6e6, 0.9);
+sun.position.set(20, 40, 10);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048,2048);
+sun.shadow.camera.near = 1;
+sun.shadow.camera.far = 200;
+sun.shadow.camera.left = -50;
+sun.shadow.camera.right = 50;
+sun.shadow.camera.top = 50;
+sun.shadow.camera.bottom = -50;
+scene.add(sun);
+
+// ground plane for shadows (invisible large)
+const groundMat = new THREE.ShadowMaterial({opacity:0.25});
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(2000,2000), groundMat);
+ground.rotation.x = -Math.PI/2;
+ground.position.y = -0.2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// simple materials
+const matPlatform = new THREE.MeshStandardMaterial({color:0x2ecc71, roughness:0.7});
+const matPlatformWarn = new THREE.MeshStandardMaterial({color:0xff7b6b, roughness:0.6});
+const matPlayer = new THREE.MeshStandardMaterial({color:0xff4d4d, metalness:0.1, roughness:0.6});
+const matCoin = new THREE.MeshStandardMaterial({color:0xffd166, emissive:0xffa500, emissiveIntensity:0.2});
+const matFlag = new THREE.MeshStandardMaterial({color:0x67b7ff});
+
+// player
+const player = new THREE.Mesh(new THREE.BoxGeometry(0.9,1.8,0.9), matPlayer);
+player.castShadow = true;
+player.receiveShadow = true;
+player.position.set(0, 2, 2);
+scene.add(player);
+
+// simple player state
+const state = {
+  velocity: new THREE.Vector3(),
+  onGround: false,
+  canDoubleJump: false,
+  speed: 0.18,
+  sprintMultiplier: 1.5,
+  jumpPower: 0.36,
+  maxFall: -10,
+  lastCheckpointZ: 2,
+  lives: 3,
+  score: 0
+};
+
+// controls
+const keys = {};
+window.addEventListener('keydown', e => keys[e.code] = true);
+window.addEventListener('keyup', e => keys[e.code] = false);
+
+// touch controls
+const leftBtn = document.getElementById('leftBtn');
+const rightBtn = document.getElementById('rightBtn');
+const jumpBtn = document.getElementById('jumpBtn');
+let touchLeft=false, touchRight=false, touchJump=false;
+[leftBtn,rightBtn,jumpBtn].forEach(btn=>{
+  btn.addEventListener('touchstart', e=>{ e.preventDefault(); if(btn===leftBtn) touchLeft=true; if(btn===rightBtn) touchRight=true; if(btn===jumpBtn) touchJump=true;});
+  btn.addEventListener('touchend', e=>{ e.preventDefault(); if(btn===leftBtn) touchLeft=false; if(btn===rightBtn) touchRight=false; if(btn===jumpBtn) touchJump=false;});
+  btn.addEventListener('mousedown', e=>{ if(btn===leftBtn) touchLeft=true; if(btn===rightBtn) touchRight=true; if(btn===jumpBtn) touchJump=true;});
+  btn.addEventListener('mouseup', e=>{ if(btn===leftBtn) touchLeft=false; if(btn===rightBtn) touchRight=false; if(btn===jumpBtn) touchJump=false;});
+});
+
+// raycaster for ground detection
+const downRay = new THREE.Raycaster();
+downRay.ray.direction.set(0,-1,0);
+
+// level data
+const level = {
+  length: 200,     // how long (in z units)
+  segments: [],    // platform segments
+  obstacles: [],   // obstacles (rotating bars)
+  movingPlats: [], // moving platforms
+  coins: [],
+  checkpoints: [],
+  finishZ: -180
+};
+
+// helper to create platform
+function makePlatform(x,y,z,w=6,d=6,material=matPlatform) {
+  const geo = new THREE.BoxGeometry(w, 0.9, d);
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.position.set(x,y,z);
+  mesh.receiveShadow = true;
+  mesh.castShadow = true;
+  mesh.userData = { type: 'platform', w, d, dynamic:false };
+  scene.add(mesh);
+  level.segments.push(mesh);
+  return mesh;
+}
+
+// moving platform
+function makeMovingPlatform(x,y,z,w=6,d=4,axis='x',range=4, speed=0.7) {
+  const mesh = makePlatform(x,y,z,w,d,matPlatformWarn);
+  mesh.userData.dynamic = true;
+  mesh.userData.move = { axis, base:mesh.position.clone(), range, speed, t: Math.random()*Math.PI*2 };
+  level.movingPlats.push(mesh);
+  return mesh;
+}
+
+// rotating bar obstacle
+function makeRotatingBar(x,y,z,len=6,thickness=0.4, speed=1.0) {
+  const geo = new THREE.CylinderGeometry(thickness, thickness, len, 12);
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({color:0xff3b3b}));
+  mesh.rotation.z = Math.PI/2;
+  mesh.position.set(x,y,z);
+  mesh.castShadow = true;
+  mesh.userData = { type:'rotbar', len, speed, angle: Math.random()*Math.PI*2 };
+  scene.add(mesh);
+  level.obstacles.push(mesh);
+  return mesh;
+}
+
+// coin collectible
+function makeCoin(x,y,z) {
+  const geo = new THREE.SphereGeometry(0.35, 10, 10);
+  const mesh = new THREE.Mesh(geo, matCoin);
+  mesh.position.set(x,y,z);
+  mesh.userData = { collected:false };
+  mesh.castShadow = true;
+  scene.add(mesh);
+  level.coins.push(mesh);
+  return mesh;
+}
+
+// checkpoint flag
+function makeCheckpoint(x,y,z,label) {
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07,0.07,3,8), new THREE.MeshStandardMaterial({color:0x444}));
+  pole.position.set(x, y+1.5, z);
+  pole.castShadow = true;
+  const flagGeo = new THREE.BoxGeometry(1.1, 0.6, 0.05);
+  const flag = new THREE.Mesh(flagGeo, matFlag);
+  flag.position.set(x+0.6, y+2.2, z);
+  flag.rotation.y = Math.PI/8;
+  scene.add(pole, flag);
+  level.checkpoints.push({z, label, pole, flag});
+  return {z, label, pole, flag};
+}
+
+// generate long level (procedural)
+function generateLevel() {
+  // clear existing arrays if regenerate
+  level.segments.forEach(m=>scene.remove(m)); level.segments=[];
+  level.obstacles.forEach(m=>scene.remove(m)); level.obstacles=[];
+  level.movingPlats.forEach(m=>{}); level.movingPlats=[];
+  level.coins.forEach(m=>scene.remove(m)); level.coins=[];
+  level.checkpoints.forEach(c=>{ scene.remove(c.pole); scene.remove(c.flag); }); level.checkpoints=[];
+
+  let z = 0;
+  // start platform
+  makePlatform(0,0,2, 8,8);
+  // create a long winding path
+  let laneX = 0;
+  const lateral = [ -4, 0, 4 ];
+  for(let i=0;i<80;i++){
+    const gap = (i % 7 === 0) ? 3.5 : 2.2;
+    const width = (i%9===0)?8:6;
+    laneX = lateral[(i+Math.floor(i/3))%lateral.length];
+    makePlatform(laneX, 0, z - i* (gap + 5), width, 6);
+    // sometimes add a moving platform over a gap
+    if(i%6===3) {
+      makeMovingPlatform(laneX, 1.2, z - i*(gap+5) - 7, 5, 3, Math.random() > 0.5 ? 'x' : 'z', 3 + Math.random()*3, 0.8 + Math.random()*0.8);
+    }
+    // obstacles
+    if(i%5===2) {
+      makeRotatingBar(laneX, 1.1, z - i*(gap+5) - 3, 6 + (i%3)*2, 0.35, 0.8 + Math.random()*1.2);
+    }
+    // coins above some platforms
+    if(i%3 !== 0) {
+      makeCoin(laneX, 2.2, z - i*(gap+5) - 2);
+    }
+    // occasional narrow platform + disappearing (simulate by small platform and warning color)
+    if(i%11===4) {
+      makePlatform(laneX, 0.2, z - i*(gap+5) - 10, 3, 4, matPlatformWarn);
+    }
+    // add checkpoints at intervals
+    if(i%16===10) {
+      makeCheckpoint(laneX+2,0,z - i*(gap+5) - 6, `CP ${Math.floor(i/16)+1}`);
+    }
+  }
+  // finishing gate
+  const gateZ = level.finishZ;
+  const leftPillar = new THREE.Mesh(new THREE.BoxGeometry(1,6,1), matPlatformWarn);
+  const rightPillar = leftPillar.clone();
+  leftPillar.position.set(-3,3,gateZ);
+  rightPillar.position.set(3,3,gateZ);
+  const beam = new THREE.Mesh(new THREE.BoxGeometry(8,1,1), new THREE.MeshStandardMaterial({color:0x67ff9a}));
+  beam.position.set(0,6,gateZ);
+  scene.add(leftPillar, rightPillar, beam);
+  level.finishGate = {left:leftPillar, right:rightPillar, beam};
+}
+
+generateLevel();
+
+// audio tiny fx
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function beep(freq=440, time=0.08, type='sine', vol=0.08) {
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.value = vol;
+  o.connect(g); g.connect(audioCtx.destination);
+  o.start();
+  o.stop(audioCtx.currentTime + time);
+}
+
+// simple collision checks
+function checkGround() {
+  downRay.ray.origin.copy(player.position);
+  downRay.ray.origin.y += 0.5;
+  const intersects = downRay.intersectObjects([...level.segments, ...level.movingPlats]);
+  if(intersects.length>0) {
+    const it = intersects[0];
+    const y = it.point.y;
+    const dist = player.position.y - y;
+    if(dist <= 1.05) {
+      return { on: true, y };
+    }
+  }
+  return { on:false };
+}
+
+function intersectsBox(mesh, px, py, pz) {
+  const w = (mesh.userData.w||mesh.geometry.parameters.width||1)/2;
+  const d = (mesh.userData.d||mesh.geometry.parameters.depth||1)/2;
+  const minX = mesh.position.x - w - 0.45;
+  const maxX = mesh.position.x + w + 0.45;
+  const minZ = mesh.position.z - d - 0.45;
+  const maxZ = mesh.position.z + d + 0.45;
+  return (px >= minX && px <= maxX && pz >= minZ && pz <= maxZ);
+}
+
+// update moving platforms animation
+function updateMovingPlatforms(dt) {
+  level.movingPlats.forEach(p=>{
+    if(!p.userData.move) return;
+    p.userData.move.t += dt * p.userData.move.speed;
+    const v = Math.sin(p.userData.move.t) * p.userData.move.range;
+    if(p.userData.move.axis === 'x') p.position.x = p.userData.move.base.x + v;
+    else p.position.z = p.userData.move.base.z + v;
+  });
+}
+
+// update obstacles
+function updateObstacles(dt) {
+  level.obstacles.forEach(o=>{
+    o.userData.angle += dt*o.userData.speed;
+    o.rotation.y = o.userData.angle;
+  });
+}
+
+// coin collection & checkpoint detection & obstacles
+function checkInteractions() {
+  // coins
+  level.coins.forEach((c, idx) => {
+    if(c.userData.collected) return;
+    const dist = player.position.distanceTo(c.position);
+    if(dist < 1.2) {
+      c.userData.collected = true;
+      scene.remove(c);
+      state.score += 10;
+      document.getElementById('score').innerText = state.score;
+      beep(900,0.1,'sine',0.07);
+    }
+  });
+  // obstacles collision (simple distance to rotating bar)
+  for(const o of level.obstacles) {
+    // approximate by distance to bar center and ignore orientation detail for performance
+    const d = player.position.distanceTo(o.position);
+    if(d < 1.1 + (o.userData.len/5)) {
+      // knockback / lose life
+      hitObstacle();
+      break;
+    }
+  }
+  // falling below level
+  if(player.position.y < state.maxFall) {
+    loseLifeAndRespawn();
+  }
+  // checkpoints
+  for(const cp of level.checkpoints) {
+    if(player.position.z < cp.z && state.lastCheckpointZ > cp.z) {
+      // first time crossing that checkpoint (going forward)
+      state.lastCheckpointZ = cp.z;
+      document.getElementById('checkpoint').innerText = cp.label || cp.z.toFixed(0);
+      document.getElementById('centerUI').innerText = `Checkpoint: ${cp.label || cp.z.toFixed(0)}`;
+      beep(600,0.12,'triangle',0.07);
+    }
+  }
+  // finish gate
+  if(player.position.z < level.finishZ) {
+    // simple finish detection if within gate x range
+    const inGate = Math.abs(player.position.x) < 3.5;
+    if(inGate) {
+      // win
+      showMessage(`You finished! Score: ${state.score}`, 5000);
+      beep(1200,0.4,'sine',0.14);
+      // stop player movement
+      running = false;
+    }
+  }
+}
+
+function hitObstacle() {
+  // slight knockback and lose a life
+  state.lives = Math.max(0, state.lives - 1);
+  document.getElementById('lives').innerText = state.lives;
+  showMessage('Hit! Lost a life', 2000);
+  beep(220,0.18,'sawtooth',0.12);
+  // respawn at checkpoint
+  loseLifeAndRespawn();
+}
+
+function loseLifeAndRespawn() {
+  // respawn to last checkpoint
+  player.position.set(0, 3, state.lastCheckpointZ + 2);
+  state.velocity.set(0,0,0);
+  if(state.lives <= 0) {
+    showMessage('Game Over — reload to try again', 8000);
+    running = false;
+  } else {
+    // small invulnerability could be implemented; for now just reposition
+  }
+}
+
+// HUD helpers
+function showMessage(text, ms=2000) {
+  const el = document.getElementById('centerUI');
+  el.innerText = text;
+  setTimeout(()=>{ if(running) el.innerText = ''; }, ms);
+}
+
+// main loop
+let last = performance.now();
+let running = false;
+function loop(t) {
+  const now = t;
+  const dt = Math.min(0.06, (now - last)/1000);
+  last = now;
+
+  if(running) {
+    // handle controls
+    let moveX = 0, moveZ = 0;
+    if(keys['KeyA'] || keys['ArrowLeft'] || touchLeft) moveX -= 1;
+    if(keys['KeyD'] || keys['ArrowRight'] || touchRight) moveX += 1;
+    if(keys['KeyW'] || keys['ArrowUp']) moveZ -= 1;
+    if(keys['KeyS'] || keys['ArrowDown']) moveZ += 1;
+
+    const sprinting = (keys['ShiftLeft'] || keys['ShiftRight']);
+    const sp = state.speed * (sprinting ? state.sprintMultiplier : 1);
+
+    // apply horizontal velocity
+    const forward = new THREE.Vector3(moveX, 0, moveZ).normalize();
+    if(forward.length() > 0) {
+      state.velocity.x = THREE.MathUtils.lerp(state.velocity.x, forward.x * sp, 0.2);
+      state.velocity.z = THREE.MathUtils.lerp(state.velocity.z, forward.z * sp, 0.2);
+    } else {
+      state.velocity.x = THREE.MathUtils.lerp(state.velocity.x, 0, 0.15);
+      state.velocity.z = THREE.MathUtils.lerp(state.velocity.z, 0, 0.15);
+    }
+
+    // jump
+    const wantJump = keys['Space'] || touchJump;
+    if(wantJump) {
+      if(state.onGround) {
+        state.velocity.y = state.jumpPower;
+        state.onGround = false;
+        state.canDoubleJump = true;
+        beep(520,0.08,'sine',0.08);
+      } else if(state.canDoubleJump) {
+        state.velocity.y = state.jumpPower*0.9;
+        state.canDoubleJump = false;
+        beep(860,0.08,'sine',0.08);
+      }
+    }
+
+    // gravity
+    state.velocity.y -= 0.02;
+
+    // apply movement
+    player.position.addScaledVector(state.velocity, 1);
+
+    // moving platform influence (if standing on moving platform, follow it)
+    updateMovingPlatforms(dt);
+    updateObstacles(dt);
+
+    // ground detection
+    const groundInfo = checkGround();
+    if(groundInfo.on && state.velocity.y <= 0) {
+      player.position.y = groundInfo.y + 0.9;
+      state.velocity.y = 0;
+      state.onGround = true;
+    } else {
+      state.onGround = false;
+    }
+
+    // ensure player doesn't clip into platform horizontally (very simple)
+    for(const plat of [...level.segments, ...level.movingPlats]) {
+      if(intersectsBox(plat, player.position.x, player.position.y, player.position.z)) {
+        // if below plat top, push out upward (prevents sticking)
+        const topY = plat.position.y + 0.45 + 0.9;
+        if(player.position.y < topY - 0.2) {
+          player.position.y = topY;
+          state.velocity.y = 0;
+          state.onGround = true;
+        }
+      }
+    }
+
+    // interactions
+    checkInteractions();
+
+    // camera follow (smooth)
+    const desired = new THREE.Vector3(player.position.x, player.position.y + 3.6, player.position.z + 9.2);
+    camera.position.lerp(desired, 0.09);
+    camera.lookAt(new THREE.Vector3(player.position.x, player.position.y + 1.0, player.position.z));
+  }
+
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+
+// resize handling
+window.addEventListener('resize', ()=>{
+  camera.aspect = window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// UI wiring
+document.getElementById('startBtn').addEventListener('click', ()=>{
+  document.getElementById('menuOverlay').style.display = 'none';
+  startGame();
+});
+document.getElementById('howBtn').addEventListener('click', ()=>{
+  alert('WASD or arrow keys to move. Space to jump. Touch buttons appear on small screens.');
+});
+
+// decide to show touch controls based on pointer type or screen width
+function adaptControls() {
+  const touch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0 || window.innerWidth < 700;
+  if(touch) {
+    document.getElementById('touchControls').style.display = 'flex';
+  } else {
+    document.getElementById('touchControls').style.display = 'none';
+  }
+}
+adaptControls();
+window.addEventListener('orientationchange', adaptControls);
+window.addEventListener('resize', adaptControls);
+
+function startGame() {
+  // resume audio context on user gesture
+  if(audioCtx.state === 'suspended') audioCtx.resume();
+  running = true;
+  last = performance.now();
+  document.getElementById('centerUI').innerText = '';
+  document.getElementById('leftUI').style.display = 'block';
+  document.getElementById('lives').innerText = state.lives;
+  requestAnimationFrame(loop);
+}
+
+showMessage('Press Start to play', 4000);
+
+// initial HUD values
+document.getElementById('score').innerText = state.score;
+document.getElementById('lives').innerText = state.lives;
+document.getElementById('checkpoint').innerText = 'Start';
+
+// small animation for coins (spin)
+(function coinPulse() {
+  requestAnimationFrame(coinPulse);
+  const t = performance.now()*0.001;
+  level.coins.forEach(c=>{
+    c.position.y = 2.2 + Math.sin((c.position.x + t*3)) * 0.12;
+    c.rotation.y += 0.06;
+  });
+})();
+
+// narrative: show level generation progress (simulated) then ready
+setTimeout(()=> {
+  document.getElementById('centerUI').innerText = 'Level ready';
+}, 800);
+
+</script>
+</body>
+</html>
